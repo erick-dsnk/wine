@@ -1321,6 +1321,125 @@ static void test_version(void)
     ok(*pNtBuildNumber == build, "Expected build number %lu, got %u\n", build, *pNtBuildNumber);
 }
 
+static void test_data_exports(void)
+{
+    SYSTEM_BASIC_INFORMATION sbi;
+    void **pMmHighestUserAddress;
+    CCHAR *pKeNumberProcessors;
+    NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
+    NTSTATUS status;
+
+    pZwQuerySystemInformation = get_proc_address("ZwQuerySystemInformation");
+    ok(!!pZwQuerySystemInformation, "ZwQuerySystemInformation not found\n");
+    if (!pZwQuerySystemInformation) return;
+
+    status = pZwQuerySystemInformation(SystemBasicInformation, &sbi, sizeof(sbi), NULL);
+    ok(!status, "got %#lx\n", status);
+
+    pKeNumberProcessors = get_proc_address("KeNumberProcessors");
+    ok(!!pKeNumberProcessors, "KeNumberProcessors not found\n");
+    if (pKeNumberProcessors)
+    {
+        ok(*pKeNumberProcessors > 0, "got %d\n", *pKeNumberProcessors);
+        ok(*pKeNumberProcessors == sbi.NumberOfProcessors, "got %d, expected %u\n",
+                *pKeNumberProcessors, sbi.NumberOfProcessors);
+    }
+
+    pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (pMmHighestUserAddress)
+        ok(*pMmHighestUserAddress == sbi.HighestUserAddress, "got %p, expected %p\n",
+                *pMmHighestUserAddress, sbi.HighestUserAddress);
+}
+
+#ifdef __x86_64__
+/* Reads of the kernel alias of the shared user data page. Wine emulates them;
+ * the destination register must end up exactly as on a real processor. */
+static void test_user_shared_data_access(void)
+{
+    const ULONG multiplier = *(const volatile ULONG *)0x7ffe0004; /* TickCountMultiplier */
+    const void *alias = (const void *)0xfffff78000000004;
+    ULONG64 reg;
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == multiplier, "mov: got %#I64x, expected %#lx\n", reg, multiplier);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("orl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == 0xffffffff, "or: got %#I64x\n", reg);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("xorl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == (ULONG)~multiplier, "xor: got %#I64x, expected %#lx\n", reg, (ULONG)~multiplier);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movzwl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == (multiplier & 0xffff), "movzx: got %#I64x, expected %#lx\n", reg, multiplier & 0xffff);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movabsl 0xfffff78000000004, %%eax" : "+a" (reg));
+    ok(reg == multiplier, "mov moffs: got %#I64x, expected %#lx\n", reg, multiplier);
+
+    /* 16-bit and 8-bit destinations keep the upper bits */
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movw (%1), %w0" : "+r" (reg) : "r" (alias));
+    ok(reg == (0xffffffffffff0000 | (multiplier & 0xffff)), "mov16: got %#I64x\n", reg);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movb (%1), %b0" : "+r" (reg) : "r" (alias));
+    ok(reg == (0xffffffffffffff00 | (multiplier & 0xff)), "mov8: got %#I64x\n", reg);
+
+    /* 64-bit destination */
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movq (%1), %0" : "+r" (reg) : "r" (alias));
+    ok(reg == *(const volatile ULONG64 *)0x7ffe0004, "mov64: got %#I64x\n", reg);
+}
+
+/* What driver code can observe about where and how it runs without calling
+ * anything and without touching the objects it is given. A kernel-mode driver
+ * runs in ring 0, and its code, stack, objects and pool are in system address
+ * space, above MmHighestUserAddress. */
+static void test_execution_context(void)
+{
+    void **pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    unsigned int eax = 1, ebx = 0, ecx = 0, edx = 0;
+    unsigned short cs, ss;
+    ULONG_PTR limit, flags, self;
+    void *pool, *export;
+    int local;
+
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (!pMmHighestUserAddress) return;
+    limit = (ULONG_PTR)*pMmHighestUserAddress;
+
+    __asm__ volatile ("movw %%cs, %0" : "=r" (cs));
+    __asm__ volatile ("movw %%ss, %0" : "=r" (ss));
+    __asm__ volatile ("pushfq; popq %0" : "=r" (flags));
+    __asm__ volatile ("movq %%gs:0x30, %0" : "=r" (self));
+    __asm__ volatile ("cpuid" : "+a" (eax), "+b" (ebx), "+c" (ecx), "+d" (edx));
+    trace("cs %#x, ss %#x, eflags %#Ix (IOPL %u), gs:[0x30] %p, hypervisor bit %u, highest user address %p\n",
+            cs, ss, flags, (unsigned int)(flags >> 12) & 3, (void *)self, ecx >> 31, (void *)limit);
+
+    todo_wine ok(!(cs & 3), "code runs at privilege level %u\n", cs & 3);
+    todo_wine ok(!(ss & 3), "stack segment has privilege level %u\n", ss & 3);
+
+    todo_wine ok((ULONG_PTR)test_execution_context > limit, "code %p is in user address space\n",
+            test_execution_context);
+    todo_wine ok((ULONG_PTR)&local > limit, "stack %p is in user address space\n", &local);
+    todo_wine ok((ULONG_PTR)driver_obj > limit, "driver object %p is in user address space\n", driver_obj);
+
+    pool = ExAllocatePool(NonPagedPool, 16);
+    ok(!!pool, "failed to allocate pool\n");
+    todo_wine ok((ULONG_PTR)pool > limit, "pool %p is in user address space\n", pool);
+    ExFreePool(pool);
+
+    export = get_proc_address("IoCreateDevice");
+    ok(!!export, "IoCreateDevice not found\n");
+    todo_wine ok((ULONG_PTR)export > limit, "ntoskrnl.exe export %p is in user address space\n", export);
+}
+#endif
+
 static void WINAPI thread_proc(void *arg)
 {
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -3781,6 +3900,11 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_sync();
     test_queue();
     test_version();
+    test_data_exports();
+#ifdef __x86_64__
+    test_user_shared_data_access();
+    test_execution_context();
+#endif
     test_stack_callout();
     test_lookaside_list();
     test_ob_reference();

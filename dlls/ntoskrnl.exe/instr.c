@@ -532,6 +532,9 @@ static void store_reg_word( CONTEXT *context, BYTE regmodrm, const BYTE *addr, i
                 reg[i] ^= addr[i];
             break;
     }
+
+    /* a 32-bit destination is zero-extended to 64 bits; 16-bit ones keep the upper bits */
+    if (op_size == sizeof(DWORD)) memset( reg + sizeof(DWORD), 0, sizeof(DWORD) );
 }
 
 /* store an operand into a byte register */
@@ -897,6 +900,7 @@ static DWORD emulate_instruction( EXCEPTION_RECORD *rec, CONTEXT *context )
         {
             TRACE("USD offset %#x at %p.\n", (unsigned int)offset, (void *)context->Rip);
             memcpy( &context->Rax, wine_user_shared_data + offset, data_size );
+            if (data_size == sizeof(DWORD)) context->Rax &= 0xffffffff;  /* zero-extended */
             context->Rip += prefixlen + len + 1;
             return ExceptionContinueExecution;
         }
