@@ -1395,6 +1395,49 @@ static void test_user_shared_data_access(void)
     __asm__ volatile ("movq (%1), %0" : "+r" (reg) : "r" (alias));
     ok(reg == *(const volatile ULONG64 *)0x7ffe0004, "mov64: got %#I64x\n", reg);
 }
+
+/* What driver code can observe about where and how it runs without calling
+ * anything and without touching the objects it is given. A kernel-mode driver
+ * runs in ring 0, and its code, stack, objects and pool are in system address
+ * space, above MmHighestUserAddress. */
+static void test_execution_context(void)
+{
+    void **pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    unsigned int eax = 1, ebx = 0, ecx = 0, edx = 0;
+    unsigned short cs, ss;
+    ULONG_PTR limit, flags, self;
+    void *pool, *export;
+    int local;
+
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (!pMmHighestUserAddress) return;
+    limit = (ULONG_PTR)*pMmHighestUserAddress;
+
+    __asm__ volatile ("movw %%cs, %0" : "=r" (cs));
+    __asm__ volatile ("movw %%ss, %0" : "=r" (ss));
+    __asm__ volatile ("pushfq; popq %0" : "=r" (flags));
+    __asm__ volatile ("movq %%gs:0x30, %0" : "=r" (self));
+    __asm__ volatile ("cpuid" : "+a" (eax), "+b" (ebx), "+c" (ecx), "+d" (edx));
+    trace("cs %#x, ss %#x, eflags %#Ix (IOPL %u), gs:[0x30] %p, hypervisor bit %u, highest user address %p\n",
+            cs, ss, flags, (unsigned int)(flags >> 12) & 3, (void *)self, ecx >> 31, (void *)limit);
+
+    todo_wine ok(!(cs & 3), "code runs at privilege level %u\n", cs & 3);
+    todo_wine ok(!(ss & 3), "stack segment has privilege level %u\n", ss & 3);
+
+    todo_wine ok((ULONG_PTR)test_execution_context > limit, "code %p is in user address space\n",
+            test_execution_context);
+    todo_wine ok((ULONG_PTR)&local > limit, "stack %p is in user address space\n", &local);
+    todo_wine ok((ULONG_PTR)driver_obj > limit, "driver object %p is in user address space\n", driver_obj);
+
+    pool = ExAllocatePool(NonPagedPool, 16);
+    ok(!!pool, "failed to allocate pool\n");
+    todo_wine ok((ULONG_PTR)pool > limit, "pool %p is in user address space\n", pool);
+    ExFreePool(pool);
+
+    export = get_proc_address("IoCreateDevice");
+    ok(!!export, "IoCreateDevice not found\n");
+    todo_wine ok((ULONG_PTR)export > limit, "ntoskrnl.exe export %p is in user address space\n", export);
+}
 #endif
 
 static void WINAPI thread_proc(void *arg)
@@ -3860,6 +3903,7 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_data_exports();
 #ifdef __x86_64__
     test_user_shared_data_access();
+    test_execution_context();
 #endif
     test_stack_callout();
     test_lookaside_list();
