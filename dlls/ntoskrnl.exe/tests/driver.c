@@ -1324,7 +1324,8 @@ static void test_version(void)
 static void test_data_exports(void)
 {
     SYSTEM_BASIC_INFORMATION sbi;
-    void **pMmHighestUserAddress;
+    void **pMmHighestUserAddress, **pMmUserProbeAddress;
+    BOOLEAN *pKdDebuggerEnabled, *pKdDebuggerNotPresent, *pKdEnteredDebugger;
     CCHAR *pKeNumberProcessors;
     NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
     NTSTATUS status;
@@ -1350,6 +1351,27 @@ static void test_data_exports(void)
     if (pMmHighestUserAddress)
         ok(*pMmHighestUserAddress == sbi.HighestUserAddress, "got %p, expected %p\n",
                 *pMmHighestUserAddress, sbi.HighestUserAddress);
+
+    pMmUserProbeAddress = get_proc_address("MmUserProbeAddress");
+    ok(!!pMmUserProbeAddress, "MmUserProbeAddress not found\n");
+    if (pMmUserProbeAddress)
+        ok(*pMmUserProbeAddress == (char *)sbi.HighestUserAddress + 1, "got %p, expected %p\n",
+                *pMmUserProbeAddress, (char *)sbi.HighestUserAddress + 1);
+
+    /* The debugger state is exported as data. No kernel debugger is attached
+     * when these tests run. */
+    pKdDebuggerEnabled = get_proc_address("KdDebuggerEnabled");
+    pKdDebuggerNotPresent = get_proc_address("KdDebuggerNotPresent");
+    pKdEnteredDebugger = get_proc_address("KdEnteredDebugger");
+    ok(!!pKdDebuggerEnabled, "KdDebuggerEnabled not found\n");
+    ok(!!pKdDebuggerNotPresent, "KdDebuggerNotPresent not found\n");
+    ok(!!pKdEnteredDebugger, "KdEnteredDebugger not found\n");
+    if (pKdDebuggerEnabled && pKdDebuggerNotPresent)
+    {
+        ok(!*pKdDebuggerEnabled, "got %#x\n", *pKdDebuggerEnabled);
+        ok(*pKdDebuggerNotPresent == TRUE, "got %#x\n", *pKdDebuggerNotPresent);
+    }
+    if (pKdEnteredDebugger) ok(!*pKdEnteredDebugger, "got %#x\n", *pKdEnteredDebugger);
 }
 
 #ifdef __x86_64__

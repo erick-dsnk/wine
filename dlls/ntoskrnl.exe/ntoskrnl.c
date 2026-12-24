@@ -40,11 +40,14 @@ WINE_DECLARE_DEBUG_CHANNEL(relay);
 
 PEPROCESS PsInitialSystemProcess = NULL;
 BOOLEAN KdDebuggerEnabled = FALSE;
+BOOLEAN KdDebuggerNotPresent = TRUE;
+BOOLEAN KdEnteredDebugger = FALSE;
 
 /* Data exports. Drivers read these through the import address, so they must be
  * real variables: a function stub would be read as if it were the value. */
 ULONG KeNumberProcessors = 1;  /* declared as CCHAR in the DDK; the kernel stores a ULONG */
 void *MmHighestUserAddress = NULL;
+void *MmUserProbeAddress = NULL;
 ULONG InitSafeBootMode = 0;
 USHORT NtBuildNumber = 0;
 
@@ -5895,7 +5898,12 @@ static void init_data_exports(void)
     KeNumberProcessors = KeQueryActiveProcessorCountEx( ALL_PROCESSOR_GROUPS );
 
     if (!NtQuerySystemInformation( SystemBasicInformation, &sbi, sizeof(sbi), NULL ))
+    {
         MmHighestUserAddress = sbi.HighestUserAddress;
+        /* the first address past the user range, which ProbeForRead() and
+         * ProbeForWrite() compare against */
+        MmUserProbeAddress = (char *)sbi.HighestUserAddress + 1;
+    }
 }
 
 /*****************************************************

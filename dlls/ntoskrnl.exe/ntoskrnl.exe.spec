@@ -523,10 +523,10 @@
 @ stub IoWritePartitionTableEx
 @ stub IoWriteTransferCount
 @ extern KdDebuggerEnabled
-@ stub KdDebuggerNotPresent
+@ extern KdDebuggerNotPresent
 @ stdcall KdDisableDebugger()
 @ stdcall KdEnableDebugger()
-@ stub KdEnteredDebugger
+@ extern KdEnteredDebugger
 @ stub KdPollBreakIn
 @ stub KdPowerTransition
 @ stdcall KdRefreshDebuggerNotPresent()
@@ -775,7 +775,7 @@
 @ stub MmUnmapViewInSystemSpace
 @ stub MmUnmapViewOfSection
 @ stub MmUnsecureVirtualMemory
-@ stub MmUserProbeAddress
+@ extern MmUserProbeAddress
 @ extern NlsAnsiCodePage ntdll.NlsAnsiCodePage
 @ stub NlsLeadByteInfo
 @ extern NlsMbCodePageTag ntdll.NlsMbCodePageTag
