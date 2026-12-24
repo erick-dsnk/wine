@@ -523,10 +523,10 @@
 @ stub IoWritePartitionTableEx
 @ stub IoWriteTransferCount
 @ extern KdDebuggerEnabled
-@ stub KdDebuggerNotPresent
+@ extern KdDebuggerNotPresent
 @ stdcall KdDisableDebugger()
 @ stdcall KdEnableDebugger()
-@ stub KdEnteredDebugger
+@ extern KdEnteredDebugger
 @ stub KdPollBreakIn
 @ stub KdPowerTransition
 @ stdcall KdRefreshDebuggerNotPresent()
@@ -600,7 +600,7 @@
 @ stdcall KeLeaveCriticalRegion()
 @ stub KeLoaderBlock
 @ stdcall -arch=x86_64 KeLowerIrql(long)
-@ stub KeNumberProcessors
+@ extern KeNumberProcessors
 @ stub KeProfileInterrupt
 @ stub KeProfileInterruptWithSource
 @ stub KePulseEvent
@@ -727,7 +727,7 @@
 @ stdcall MmGetSystemRoutineAddress(ptr)
 @ stub MmGetVirtualForPhysical
 @ stub MmGrowKernelStack
-@ stub MmHighestUserAddress
+@ extern MmHighestUserAddress
 @ stdcall MmIsAddressValid(ptr)
 @ stub MmIsDriverVerifying
 @ stub MmIsNonPagedSystemAddressValid
@@ -775,7 +775,7 @@
 @ stub MmUnmapViewInSystemSpace
 @ stub MmUnmapViewOfSection
 @ stub MmUnsecureVirtualMemory
-@ stub MmUserProbeAddress
+@ extern MmUserProbeAddress
 @ extern NlsAnsiCodePage ntdll.NlsAnsiCodePage
 @ stub NlsLeadByteInfo
 @ extern NlsMbCodePageTag ntdll.NlsMbCodePageTag
