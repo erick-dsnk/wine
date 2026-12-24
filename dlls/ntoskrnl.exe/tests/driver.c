@@ -1321,6 +1321,37 @@ static void test_version(void)
     ok(*pNtBuildNumber == build, "Expected build number %lu, got %u\n", build, *pNtBuildNumber);
 }
 
+static void test_data_exports(void)
+{
+    SYSTEM_BASIC_INFORMATION sbi;
+    void **pMmHighestUserAddress;
+    CCHAR *pKeNumberProcessors;
+    NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
+    NTSTATUS status;
+
+    pZwQuerySystemInformation = get_proc_address("ZwQuerySystemInformation");
+    ok(!!pZwQuerySystemInformation, "ZwQuerySystemInformation not found\n");
+    if (!pZwQuerySystemInformation) return;
+
+    status = pZwQuerySystemInformation(SystemBasicInformation, &sbi, sizeof(sbi), NULL);
+    ok(!status, "got %#lx\n", status);
+
+    pKeNumberProcessors = get_proc_address("KeNumberProcessors");
+    ok(!!pKeNumberProcessors, "KeNumberProcessors not found\n");
+    if (pKeNumberProcessors)
+    {
+        ok(*pKeNumberProcessors > 0, "got %d\n", *pKeNumberProcessors);
+        ok(*pKeNumberProcessors == sbi.NumberOfProcessors, "got %d, expected %u\n",
+                *pKeNumberProcessors, sbi.NumberOfProcessors);
+    }
+
+    pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (pMmHighestUserAddress)
+        ok(*pMmHighestUserAddress == sbi.HighestUserAddress, "got %p, expected %p\n",
+                *pMmHighestUserAddress, sbi.HighestUserAddress);
+}
+
 #ifdef __x86_64__
 /* Reads of the kernel alias of the shared user data page. Wine emulates them;
  * the destination register must end up exactly as on a real processor. */
@@ -3826,6 +3857,7 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_sync();
     test_queue();
     test_version();
+    test_data_exports();
 #ifdef __x86_64__
     test_user_shared_data_access();
 #endif
