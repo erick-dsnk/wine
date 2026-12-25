@@ -821,7 +821,7 @@
 @ stdcall NtQueryInformationToken(long long ptr long ptr)
 @ stub NtQueryQuotaInformationFile
 @ stdcall NtQuerySecurityObject(long long ptr long ptr)
-@ stdcall NtQuerySystemInformation(long ptr long ptr)
+@ stdcall NtQuerySystemInformation(long ptr long ptr) NTOSKRNL_NtQuerySystemInformation
 @ stdcall NtQuerySystemInformationEx(long ptr long ptr long ptr)
 @ stdcall NtQueryVolumeInformationFile(long ptr ptr long long)
 @ stdcall NtReadFile(long long ptr ptr ptr ptr long ptr ptr)
@@ -1496,7 +1496,7 @@
 @ stdcall -private ZwQuerySecurityObject(long long ptr long ptr) NtQuerySecurityObject
 @ stdcall -private ZwQuerySymbolicLinkObject(long ptr ptr) NtQuerySymbolicLinkObject
 @ stdcall -private ZwQuerySystemEnvironmentValueEx(ptr ptr ptr ptr ptr) NtQuerySystemEnvironmentValueEx
-@ stdcall -private ZwQuerySystemInformation(long ptr long ptr) NtQuerySystemInformation
+@ stdcall -private ZwQuerySystemInformation(long ptr long ptr) NTOSKRNL_NtQuerySystemInformation
 @ stdcall -private ZwQuerySystemInformationEx(long ptr long ptr long ptr) NtQuerySystemInformationEx
 @ stdcall -private ZwQueryTimerResolution(ptr ptr ptr) NtQueryTimerResolution
 @ stdcall ZwQueryValueKey(long ptr long ptr long ptr) NtQueryValueKey

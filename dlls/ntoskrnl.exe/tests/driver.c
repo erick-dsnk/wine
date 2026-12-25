@@ -1374,6 +1374,122 @@ static void test_data_exports(void)
     if (pKdEnteredDebugger) ok(!*pKdEnteredDebugger, "got %#x\n", *pKdEnteredDebugger);
 }
 
+static void test_query_modules(void)
+{
+    NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
+    void * (WINAPI *pRtlPcToFileHeader)(void *, void **);
+    BOOL found_kernel = FALSE, found_driver = FALSE;
+    const RTL_PROCESS_MODULE_INFORMATION_EX *infoex;
+    void *kernel_base = NULL, *driver_base = NULL;
+    ULONG size, ret_size, count, i;
+    RTL_PROCESS_MODULES *modules;
+    IMAGE_NT_HEADERS *nt;
+    NTSTATUS status;
+    char *buffer;
+
+    pZwQuerySystemInformation = get_proc_address("ZwQuerySystemInformation");
+    ok(!!pZwQuerySystemInformation, "ZwQuerySystemInformation not found\n");
+    pRtlPcToFileHeader = get_proc_address("RtlPcToFileHeader");
+    ok(!!pRtlPcToFileHeader, "RtlPcToFileHeader not found\n");
+    if (!pZwQuerySystemInformation || !pRtlPcToFileHeader) return;
+
+    pRtlPcToFileHeader(get_proc_address("IoCreateDevice"), &kernel_base);
+    ok(!!kernel_base, "ntoskrnl.exe base not found\n");
+    pRtlPcToFileHeader(test_query_modules, &driver_base);
+    ok(!!driver_base, "driver base not found\n");
+    if (!kernel_base || !driver_base) return;
+
+    size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, NULL, 0, &size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    ok(size > sizeof(*infoex), "got size %lu\n", size);
+
+    buffer = ExAllocatePool(PagedPool, size);
+    ok(!!buffer, "failed to allocate %lu bytes\n", size);
+    if (!buffer) return;
+
+    ret_size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, buffer, size - 1, &ret_size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    ok(ret_size == size, "got size %lu, expected %lu\n", ret_size, size);
+
+    memset(buffer, 0xcc, size);
+    ret_size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, buffer, size, &ret_size);
+    ok(!status, "got %#lx\n", status);
+    ok(ret_size == size, "got size %lu, expected %lu\n", ret_size, size);
+    if (status)
+    {
+        ExFreePool(buffer);
+        return;
+    }
+
+    infoex = (const void *)buffer;
+    for (count = 0; (char *)infoex + sizeof(infoex->NextOffset) <= buffer + size && infoex->NextOffset; count++)
+    {
+        const RTL_PROCESS_MODULE_INFORMATION *module = &infoex->BaseInfo;
+        const char *name = (const char *)module->Name + module->NameOffset;
+
+        ok(module->LoadOrderIndex == count, "%lu: got index %u\n", count, module->LoadOrderIndex);
+        ok(!!module->ImageBaseAddress, "%lu: got NULL base\n", count);
+        ok(module->ImageSize, "%lu: got 0 size\n", count);
+
+        if (!strcmp(name, "ntoskrnl.exe"))
+        {
+            found_kernel = TRUE;
+            ok(module->ImageBaseAddress == kernel_base, "got ntoskrnl.exe base %p, expected %p\n",
+                    module->ImageBaseAddress, kernel_base);
+        }
+        if (module->ImageBaseAddress == driver_base)
+        {
+            found_driver = TRUE;
+            nt = (IMAGE_NT_HEADERS *)((char *)driver_base + ((IMAGE_DOS_HEADER *)driver_base)->e_lfanew);
+            ok(module->ImageSize == nt->OptionalHeader.SizeOfImage, "got size %#lx, expected %#lx\n",
+                    module->ImageSize, nt->OptionalHeader.SizeOfImage);
+            ok(infoex->TimeDateStamp == nt->FileHeader.TimeDateStamp, "got timestamp %#lx, expected %#lx\n",
+                    infoex->TimeDateStamp, nt->FileHeader.TimeDateStamp);
+        }
+        infoex = (const void *)((const char *)infoex + infoex->NextOffset);
+    }
+    ok((char *)infoex + sizeof(infoex->NextOffset) == buffer + size, "got size %lu, terminator at %Iu\n",
+            size, (char *)infoex - buffer);
+    ok(found_kernel, "ntoskrnl.exe not found\n");
+    ok(found_driver, "test driver not found\n");
+
+    /* SystemModuleInformation reports the same modules */
+    size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformation, NULL, 0, &size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    modules = ExAllocatePool(PagedPool, size);
+    ok(!!modules, "failed to allocate %lu bytes\n", size);
+    if (modules)
+    {
+        status = pZwQuerySystemInformation(SystemModuleInformation, modules, size, NULL);
+        ok(!status, "got %#lx\n", status);
+        if (!status)
+        {
+            ok(modules->ModulesCount == count, "got %lu modules, expected %lu\n", modules->ModulesCount, count);
+            infoex = (const void *)buffer;
+            for (i = 0; i < min(modules->ModulesCount, count); i++)
+            {
+                const RTL_PROCESS_MODULE_INFORMATION *module = &modules->Modules[i];
+
+                ok(module->ImageBaseAddress == infoex->BaseInfo.ImageBaseAddress, "%lu: got base %p, expected %p\n",
+                        i, module->ImageBaseAddress, infoex->BaseInfo.ImageBaseAddress);
+                ok(module->ImageSize == infoex->BaseInfo.ImageSize, "%lu: got size %#lx, expected %#lx\n",
+                        i, module->ImageSize, infoex->BaseInfo.ImageSize);
+                ok(!strcmp((const char *)module->Name, (const char *)infoex->BaseInfo.Name),
+                        "%lu: got name %s, expected %s\n", i, module->Name, infoex->BaseInfo.Name);
+                trace("%lu: %p-%p %s\n", i, module->ImageBaseAddress,
+                        (char *)module->ImageBaseAddress + module->ImageSize, module->Name);
+                infoex = (const void *)((const char *)infoex + infoex->NextOffset);
+            }
+        }
+        ExFreePool(modules);
+    }
+    ExFreePool(buffer);
+}
+
 #ifdef __x86_64__
 /* Reads of the kernel alias of the shared user data page. Wine emulates them;
  * the destination register must end up exactly as on a real processor. */
@@ -3923,6 +4039,7 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_queue();
     test_version();
     test_data_exports();
+    test_query_modules();
 #ifdef __x86_64__
     test_user_shared_data_access();
     test_execution_context();

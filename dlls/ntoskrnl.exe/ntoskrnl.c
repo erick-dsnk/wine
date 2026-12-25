@@ -4979,6 +4979,123 @@ static LDR_DATA_TABLE_ENTRY *find_ldr_module( HMODULE module )
     return ldr;
 }
 
+/* check for modules that belong to the kernel, as opposed to the user-mode dlls
+ * that are used by the driver host process */
+static BOOL is_kernel_module( const LDR_DATA_TABLE_ENTRY *mod )
+{
+    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( mod->DllBase );
+
+    if (nt && nt->OptionalHeader.Subsystem == IMAGE_SUBSYSTEM_NATIVE) return TRUE;
+    return !wcsicmp( mod->BaseDllName.Buffer, L"ntoskrnl.exe" ) || !wcsicmp( mod->BaseDllName.Buffer, L"hal.dll" );
+}
+
+static void fill_module_info( RTL_PROCESS_MODULE_INFORMATION *info, const LDR_DATA_TABLE_ENTRY *mod, WORD index )
+{
+    static const char systemroot[] = "\\SystemRoot";
+    static const char ntprefix[] = "\\??\\";
+    const WCHAR *path = mod->FullDllName.Buffer;
+    WCHAR windir[MAX_PATH];
+    const char *prefix = ntprefix;
+    char *name = (char *)info->Name, *p;
+    UINT len = GetWindowsDirectoryW( windir, ARRAY_SIZE(windir) );
+
+    if (!wcsnicmp( path, windir, len ) && path[len] == '\\')
+    {
+        prefix = systemroot;
+        path += len;
+    }
+
+    memset( info, 0, sizeof(*info) );
+    info->ImageBaseAddress = mod->DllBase;
+    info->ImageSize        = mod->SizeOfImage;
+    info->Flags            = mod->Flags;
+    info->LoadOrderIndex   = index;
+    info->LoadCount        = mod->LoadCount;
+
+    strcpy( name, prefix );
+    len = strlen( name );
+    RtlUnicodeToMultiByteN( name + len, sizeof(info->Name) - len - 1, NULL, path, wcslen( path ) * sizeof(WCHAR) );
+    if ((p = strrchr( name, '\\' ))) info->NameOffset = p + 1 - name;
+}
+
+static NTSTATUS query_kernel_modules( SYSTEM_INFORMATION_CLASS class, void *info, ULONG size, ULONG *ret_size )
+{
+    LIST_ENTRY *mark = &NtCurrentTeb()->Peb->LdrData->InLoadOrderModuleList, *entry;
+    NTSTATUS status = STATUS_SUCCESS;
+    LDR_DATA_TABLE_ENTRY *mod;
+    ULONG count = 0, len;
+    ULONG_PTR magic;
+
+    LdrLockLoaderLock( 0, NULL, &magic );
+
+    for (entry = mark->Flink; entry != mark; entry = entry->Flink)
+    {
+        mod = CONTAINING_RECORD( entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks );
+        if (is_kernel_module( mod )) count++;
+    }
+
+    if (class == SystemModuleInformation)
+        len = offsetof( RTL_PROCESS_MODULES, Modules[count] );
+    else
+        len = count * sizeof(RTL_PROCESS_MODULE_INFORMATION_EX) + sizeof(USHORT);
+
+    if (len <= size)
+    {
+        RTL_PROCESS_MODULE_INFORMATION_EX *info_ex = info;
+        RTL_PROCESS_MODULES *modules = info;
+        ULONG i = 0;
+
+        for (entry = mark->Flink; entry != mark; entry = entry->Flink)
+        {
+            mod = CONTAINING_RECORD( entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks );
+            if (!is_kernel_module( mod )) continue;
+
+            if (class == SystemModuleInformation)
+            {
+                fill_module_info( &modules->Modules[i], mod, i );
+            }
+            else
+            {
+                const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( mod->DllBase );
+
+                memset( &info_ex[i], 0, sizeof(info_ex[i]) );
+                fill_module_info( &info_ex[i].BaseInfo, mod, i );
+                info_ex[i].NextOffset    = sizeof(info_ex[i]);
+                info_ex[i].ImageCheckSum = nt->OptionalHeader.CheckSum;
+                info_ex[i].TimeDateStamp = nt->FileHeader.TimeDateStamp;
+                info_ex[i].DefaultBase   = (void *)nt->OptionalHeader.ImageBase;
+            }
+            i++;
+        }
+        if (class == SystemModuleInformation) modules->ModulesCount = count;
+        else info_ex[count].NextOffset = 0;
+    }
+    else status = STATUS_INFO_LENGTH_MISMATCH;
+
+    LdrUnlockLoaderLock( 0, magic );
+
+    if (ret_size) *ret_size = len;
+    return status;
+}
+
+/***********************************************************************
+ *           NtQuerySystemInformation   (NTOSKRNL.EXE.@)
+ *           ZwQuerySystemInformation   (NTOSKRNL.EXE.@)
+ */
+NTSTATUS WINAPI NTOSKRNL_NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class, void *info,
+                                                   ULONG size, ULONG *ret_size )
+{
+    switch (class)
+    {
+    case SystemModuleInformation:
+    case SystemModuleInformationEx:
+        /* ntdll doesn't know about the kernel modules, they are loaded in this process */
+        return query_kernel_modules( class, info, size, ret_size );
+    default:
+        return NtQuerySystemInformation( class, info, size, ret_size );
+    }
+}
+
 /* convert PE image VirtualAddress to Real Address */
 static inline void *get_rva( HMODULE module, DWORD va )
 {
