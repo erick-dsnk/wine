@@ -17,6 +17,7 @@
 @ stdcall -fastcall ExReleaseRundownProtection(ptr)
 @ stdcall -fastcall ExReleaseRundownProtectionEx(ptr long)
 @ stdcall -fastcall ExRundownCompleted(ptr)
+@ stdcall -arch=!i386 ExTryToAcquireFastMutex(ptr)
 @ stdcall -fastcall ExWaitForRundownProtectionRelease(ptr)
 @ stub ExfAcquirePushLockExclusive
 @ stub ExfAcquirePushLockShared
@@ -50,14 +51,17 @@
 @ stub IoWritePartitionTable
 @ stdcall -fastcall IofCallDriver(ptr ptr)
 @ stdcall -fastcall IofCompleteRequest(ptr long)
+@ stdcall -fastcall KeAcquireGuardedMutex(ptr)
 @ stdcall -arch=!i386 KeAcquireInStackQueuedSpinLock(ptr ptr)
 @ stdcall -fastcall KeAcquireInStackQueuedSpinLockAtDpcLevel(ptr ptr)
 @ stdcall KeEnterGuardedRegion()
 @ stdcall KeExpandKernelStackAndCallout(ptr ptr long)
 @ stdcall KeExpandKernelStackAndCalloutEx(ptr ptr long long ptr)
 @ stdcall KeLeaveGuardedRegion()
+@ stdcall -fastcall KeReleaseGuardedMutex(ptr)
 @ stdcall -arch=!i386 KeReleaseInStackQueuedSpinLock(ptr)
 @ stdcall -fastcall KeReleaseInStackQueuedSpinLockFromDpcLevel(ptr)
+@ stdcall -fastcall KeTryToAcquireGuardedMutex(ptr)
 @ stub KeSetTimeUpdateNotifyRoutine
 @ stub KefAcquireSpinLockAtDpcLevel
 @ stub KefReleaseSpinLockFromDpcLevel

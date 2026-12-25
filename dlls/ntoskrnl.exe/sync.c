@@ -1001,7 +1001,56 @@ void WINAPI ExReleaseFastMutex( FAST_MUTEX *mutex )
     /* FIXME: restore IRQL */
 }
 
+/***********************************************************************
+ *           ExTryToAcquireFastMutex    (NTOSKRNL.@)
+ */
+BOOLEAN WINAPI ExTryToAcquireFastMutex( FAST_MUTEX *mutex )
+{
+    TRACE("mutex %p.\n", mutex);
+
+    /* FIXME: raise IRQL */
+    return InterlockedCompareExchange( &mutex->Count, 0, FM_LOCK_BIT ) == FM_LOCK_BIT;
+}
+
 #endif /* __i386__ */
+
+/***********************************************************************
+ *           KeAcquireGuardedMutex    (NTOSKRNL.@)
+ */
+DEFINE_FASTCALL1_WRAPPER(KeAcquireGuardedMutex)
+void FASTCALL KeAcquireGuardedMutex( KGUARDED_MUTEX *mutex )
+{
+    TRACE("mutex %p.\n", mutex);
+
+    KeEnterGuardedRegion();
+    ExAcquireFastMutexUnsafe( (FAST_MUTEX *)mutex );
+}
+
+/***********************************************************************
+ *           KeReleaseGuardedMutex    (NTOSKRNL.@)
+ */
+DEFINE_FASTCALL1_WRAPPER(KeReleaseGuardedMutex)
+void FASTCALL KeReleaseGuardedMutex( KGUARDED_MUTEX *mutex )
+{
+    TRACE("mutex %p.\n", mutex);
+
+    ExReleaseFastMutexUnsafe( (FAST_MUTEX *)mutex );
+    KeLeaveGuardedRegion();
+}
+
+/***********************************************************************
+ *           KeTryToAcquireGuardedMutex    (NTOSKRNL.@)
+ */
+DEFINE_FASTCALL1_WRAPPER(KeTryToAcquireGuardedMutex)
+BOOLEAN FASTCALL KeTryToAcquireGuardedMutex( KGUARDED_MUTEX *mutex )
+{
+    TRACE("mutex %p.\n", mutex);
+
+    KeEnterGuardedRegion();
+    if (InterlockedCompareExchange( &mutex->Count, 0, FM_LOCK_BIT ) == FM_LOCK_BIT) return TRUE;
+    KeLeaveGuardedRegion();
+    return FALSE;
+}
 
 /* Use of the fields of an ERESOURCE structure seems to vary wildly between
  * Windows versions. The below implementation uses them as follows:

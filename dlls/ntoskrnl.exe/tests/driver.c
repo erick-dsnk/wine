@@ -1014,6 +1014,171 @@ static void test_sync(void)
     ok(ret == STATUS_DELETE_PENDING, "got %#lx\n", ret);
 }
 
+static KIRQL get_current_irql(void)
+{
+#ifdef __x86_64__
+    /* KeGetCurrentIrql() is not exported on x86-64, it is an inline read of cr8. */
+    ULONG64 irql;
+
+    __asm__ volatile ("movq %%cr8, %0" : "=r" (irql));
+    return irql;
+#else
+    return KeGetCurrentIrql();
+#endif
+}
+
+struct guarded_mutex_context
+{
+    KGUARDED_MUTEX mutex;
+    KEVENT held, release;
+    LONG counter;
+};
+
+static void WINAPI guarded_mutex_holder_thread(void *arg)
+{
+    struct guarded_mutex_context *context = arg;
+    NTSTATUS ret;
+
+    KeAcquireGuardedMutex(&context->mutex);
+    KeSetEvent(&context->held, IO_NO_INCREMENT, FALSE);
+    ret = wait_single(&context->release, -10000 * 10000);
+    ok(!ret, "got %#lx\n", ret);
+    context->counter = 1;
+    KeReleaseGuardedMutex(&context->mutex);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void WINAPI guarded_mutex_increment_thread(void *arg)
+{
+    struct guarded_mutex_context *context = arg;
+    unsigned int i;
+    LONG value;
+
+    for (i = 0; i < 1000; ++i)
+    {
+        KeAcquireGuardedMutex(&context->mutex);
+        value = ReadNoFence(&context->counter);
+        YieldProcessor();
+        WriteNoFence(&context->counter, value + 1);
+        KeReleaseGuardedMutex(&context->mutex);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Run in a new system thread, which starts at PASSIVE_LEVEL with APCs enabled. */
+static void WINAPI fast_mutex_thread(void *arg)
+{
+    struct guarded_mutex_context context;
+    HANDLE thread, threads[4];
+    FAST_MUTEX fast_mutex;
+    unsigned int i;
+    NTSTATUS ret;
+    BOOLEAN res;
+    KIRQL irql;
+
+    irql = get_current_irql();
+    ok(irql == PASSIVE_LEVEL, "got IRQL %u\n", irql);
+    res = KeAreAllApcsDisabled();
+    ok(!res, "got %u\n", res);
+
+    /* fast mutexes */
+
+    ExInitializeFastMutex(&fast_mutex);
+    ok(fast_mutex.Count == FM_LOCK_BIT, "got count %ld\n", fast_mutex.Count);
+
+    res = ExTryToAcquireFastMutex(&fast_mutex);
+    ok(res == TRUE, "got %u\n", res);
+    ok(!fast_mutex.Count, "got count %ld\n", fast_mutex.Count);
+    /* Wine does not implement IRQLs, the current IRQL is always PASSIVE_LEVEL. */
+    irql = get_current_irql();
+    todo_wine ok(irql == APC_LEVEL, "got IRQL %u\n", irql);
+
+    res = ExTryToAcquireFastMutex(&fast_mutex);
+    ok(!res, "got %u\n", res);
+    ok(!fast_mutex.Count, "got count %ld\n", fast_mutex.Count);
+
+    ExReleaseFastMutex(&fast_mutex);
+    ok(fast_mutex.Count == FM_LOCK_BIT, "got count %ld\n", fast_mutex.Count);
+    irql = get_current_irql();
+    ok(irql == PASSIVE_LEVEL, "got IRQL %u\n", irql);
+
+    ExAcquireFastMutex(&fast_mutex);
+    res = ExTryToAcquireFastMutex(&fast_mutex);
+    ok(!res, "got %u\n", res);
+    ExReleaseFastMutex(&fast_mutex);
+
+    res = ExTryToAcquireFastMutex(&fast_mutex);
+    ok(res == TRUE, "got %u\n", res);
+    ExReleaseFastMutex(&fast_mutex);
+
+    /* guarded mutexes */
+
+    KeInitializeGuardedMutex(&context.mutex);
+    ok(context.mutex.Count == FM_LOCK_BIT, "got count %ld\n", context.mutex.Count);
+
+    KeAcquireGuardedMutex(&context.mutex);
+    ok(!context.mutex.Count, "got count %ld\n", context.mutex.Count);
+    res = KeAreAllApcsDisabled();
+    ok(res == TRUE, "got %u\n", res);
+    /* Guarded mutexes are fast mutexes since Windows 8. */
+    irql = get_current_irql();
+    todo_wine ok(irql == APC_LEVEL || broken(irql == PASSIVE_LEVEL) /* < win8 */, "got IRQL %u\n", irql);
+
+    res = KeTryToAcquireGuardedMutex(&context.mutex);
+    ok(!res, "got %u\n", res);
+    ok(!context.mutex.Count, "got count %ld\n", context.mutex.Count);
+    res = KeAreAllApcsDisabled();
+    ok(res == TRUE, "got %u\n", res);
+
+    KeReleaseGuardedMutex(&context.mutex);
+    ok(context.mutex.Count == FM_LOCK_BIT, "got count %ld\n", context.mutex.Count);
+    res = KeAreAllApcsDisabled();
+    ok(!res, "got %u\n", res);
+    irql = get_current_irql();
+    ok(irql == PASSIVE_LEVEL, "got IRQL %u\n", irql);
+
+    res = KeTryToAcquireGuardedMutex(&context.mutex);
+    ok(res == TRUE, "got %u\n", res);
+    ok(!context.mutex.Count, "got count %ld\n", context.mutex.Count);
+    res = KeAreAllApcsDisabled();
+    ok(res == TRUE, "got %u\n", res);
+    KeReleaseGuardedMutex(&context.mutex);
+    res = KeAreAllApcsDisabled();
+    ok(!res, "got %u\n", res);
+
+    /* contention */
+
+    KeInitializeEvent(&context.held, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&context.release, SynchronizationEvent, FALSE);
+    context.counter = 0;
+    thread = create_thread(guarded_mutex_holder_thread, &context);
+    ret = wait_single(&context.held, -10000 * 10000);
+    ok(!ret, "got %#lx\n", ret);
+
+    res = KeTryToAcquireGuardedMutex(&context.mutex);
+    ok(!res, "got %u\n", res);
+    /* a failed attempt does not leave APCs disabled */
+    res = KeAreAllApcsDisabled();
+    ok(!res, "got %u\n", res);
+
+    KeSetEvent(&context.release, IO_NO_INCREMENT, FALSE);
+    KeAcquireGuardedMutex(&context.mutex);
+    ok(context.counter == 1, "acquired the mutex before it was released\n");
+    KeReleaseGuardedMutex(&context.mutex);
+    join_thread(thread);
+    ok(context.mutex.Count == FM_LOCK_BIT, "got count %ld\n", context.mutex.Count);
+
+    context.counter = 0;
+    for (i = 0; i < ARRAY_SIZE(threads); ++i)
+        threads[i] = create_thread(guarded_mutex_increment_thread, &context);
+    for (i = 0; i < ARRAY_SIZE(threads); ++i)
+        join_thread(threads[i]);
+    ok(context.counter == ARRAY_SIZE(threads) * 1000, "got %ld\n", context.counter);
+    ok(context.mutex.Count == FM_LOCK_BIT, "got count %ld\n", context.mutex.Count);
+
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 static void test_call_driver(DEVICE_OBJECT *device)
 {
     IO_STACK_LOCATION *irpsp;
@@ -4036,6 +4201,7 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_init_funcs();
     test_load_driver();
     test_sync();
+    run_thread(fast_mutex_thread, NULL);
     test_queue();
     test_version();
     test_data_exports();
