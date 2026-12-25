@@ -1321,6 +1321,263 @@ static void test_version(void)
     ok(*pNtBuildNumber == build, "Expected build number %lu, got %u\n", build, *pNtBuildNumber);
 }
 
+static void test_data_exports(void)
+{
+    SYSTEM_BASIC_INFORMATION sbi;
+    void **pMmHighestUserAddress, **pMmUserProbeAddress;
+    BOOLEAN *pKdDebuggerEnabled, *pKdDebuggerNotPresent, *pKdEnteredDebugger;
+    CCHAR *pKeNumberProcessors;
+    NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
+    NTSTATUS status;
+
+    pZwQuerySystemInformation = get_proc_address("ZwQuerySystemInformation");
+    ok(!!pZwQuerySystemInformation, "ZwQuerySystemInformation not found\n");
+    if (!pZwQuerySystemInformation) return;
+
+    status = pZwQuerySystemInformation(SystemBasicInformation, &sbi, sizeof(sbi), NULL);
+    ok(!status, "got %#lx\n", status);
+
+    pKeNumberProcessors = get_proc_address("KeNumberProcessors");
+    ok(!!pKeNumberProcessors, "KeNumberProcessors not found\n");
+    if (pKeNumberProcessors)
+    {
+        ok(*pKeNumberProcessors > 0, "got %d\n", *pKeNumberProcessors);
+        ok(*pKeNumberProcessors == sbi.NumberOfProcessors, "got %d, expected %u\n",
+                *pKeNumberProcessors, sbi.NumberOfProcessors);
+    }
+
+    pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (pMmHighestUserAddress)
+        ok(*pMmHighestUserAddress == sbi.HighestUserAddress, "got %p, expected %p\n",
+                *pMmHighestUserAddress, sbi.HighestUserAddress);
+
+    pMmUserProbeAddress = get_proc_address("MmUserProbeAddress");
+    ok(!!pMmUserProbeAddress, "MmUserProbeAddress not found\n");
+    if (pMmUserProbeAddress)
+        ok(*pMmUserProbeAddress == (char *)sbi.HighestUserAddress + 1, "got %p, expected %p\n",
+                *pMmUserProbeAddress, (char *)sbi.HighestUserAddress + 1);
+
+    /* The debugger state is exported as data. No kernel debugger is attached
+     * when these tests run. */
+    pKdDebuggerEnabled = get_proc_address("KdDebuggerEnabled");
+    pKdDebuggerNotPresent = get_proc_address("KdDebuggerNotPresent");
+    pKdEnteredDebugger = get_proc_address("KdEnteredDebugger");
+    ok(!!pKdDebuggerEnabled, "KdDebuggerEnabled not found\n");
+    ok(!!pKdDebuggerNotPresent, "KdDebuggerNotPresent not found\n");
+    ok(!!pKdEnteredDebugger, "KdEnteredDebugger not found\n");
+    if (pKdDebuggerEnabled && pKdDebuggerNotPresent)
+    {
+        ok(!*pKdDebuggerEnabled, "got %#x\n", *pKdDebuggerEnabled);
+        ok(*pKdDebuggerNotPresent == TRUE, "got %#x\n", *pKdDebuggerNotPresent);
+    }
+    if (pKdEnteredDebugger) ok(!*pKdEnteredDebugger, "got %#x\n", *pKdEnteredDebugger);
+}
+
+static void test_query_modules(void)
+{
+    NTSTATUS (WINAPI *pZwQuerySystemInformation)(SYSTEM_INFORMATION_CLASS, void *, ULONG, ULONG *);
+    void * (WINAPI *pRtlPcToFileHeader)(void *, void **);
+    BOOL found_kernel = FALSE, found_driver = FALSE;
+    const RTL_PROCESS_MODULE_INFORMATION_EX *infoex;
+    void *kernel_base = NULL, *driver_base = NULL;
+    ULONG size, ret_size, count, i;
+    RTL_PROCESS_MODULES *modules;
+    IMAGE_NT_HEADERS *nt;
+    NTSTATUS status;
+    char *buffer;
+
+    pZwQuerySystemInformation = get_proc_address("ZwQuerySystemInformation");
+    ok(!!pZwQuerySystemInformation, "ZwQuerySystemInformation not found\n");
+    pRtlPcToFileHeader = get_proc_address("RtlPcToFileHeader");
+    ok(!!pRtlPcToFileHeader, "RtlPcToFileHeader not found\n");
+    if (!pZwQuerySystemInformation || !pRtlPcToFileHeader) return;
+
+    pRtlPcToFileHeader(get_proc_address("IoCreateDevice"), &kernel_base);
+    ok(!!kernel_base, "ntoskrnl.exe base not found\n");
+    pRtlPcToFileHeader(test_query_modules, &driver_base);
+    ok(!!driver_base, "driver base not found\n");
+    if (!kernel_base || !driver_base) return;
+
+    size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, NULL, 0, &size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    ok(size > sizeof(*infoex), "got size %lu\n", size);
+
+    buffer = ExAllocatePool(PagedPool, size);
+    ok(!!buffer, "failed to allocate %lu bytes\n", size);
+    if (!buffer) return;
+
+    ret_size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, buffer, size - 1, &ret_size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    ok(ret_size == size, "got size %lu, expected %lu\n", ret_size, size);
+
+    memset(buffer, 0xcc, size);
+    ret_size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformationEx, buffer, size, &ret_size);
+    ok(!status, "got %#lx\n", status);
+    ok(ret_size == size, "got size %lu, expected %lu\n", ret_size, size);
+    if (status)
+    {
+        ExFreePool(buffer);
+        return;
+    }
+
+    infoex = (const void *)buffer;
+    for (count = 0; (char *)infoex + sizeof(infoex->NextOffset) <= buffer + size && infoex->NextOffset; count++)
+    {
+        const RTL_PROCESS_MODULE_INFORMATION *module = &infoex->BaseInfo;
+        const char *name = (const char *)module->Name + module->NameOffset;
+
+        ok(module->LoadOrderIndex == count, "%lu: got index %u\n", count, module->LoadOrderIndex);
+        ok(!!module->ImageBaseAddress, "%lu: got NULL base\n", count);
+        ok(module->ImageSize, "%lu: got 0 size\n", count);
+
+        if (!strcmp(name, "ntoskrnl.exe"))
+        {
+            found_kernel = TRUE;
+            ok(module->ImageBaseAddress == kernel_base, "got ntoskrnl.exe base %p, expected %p\n",
+                    module->ImageBaseAddress, kernel_base);
+        }
+        if (module->ImageBaseAddress == driver_base)
+        {
+            found_driver = TRUE;
+            nt = (IMAGE_NT_HEADERS *)((char *)driver_base + ((IMAGE_DOS_HEADER *)driver_base)->e_lfanew);
+            ok(module->ImageSize == nt->OptionalHeader.SizeOfImage, "got size %#lx, expected %#lx\n",
+                    module->ImageSize, nt->OptionalHeader.SizeOfImage);
+            ok(infoex->TimeDateStamp == nt->FileHeader.TimeDateStamp, "got timestamp %#lx, expected %#lx\n",
+                    infoex->TimeDateStamp, nt->FileHeader.TimeDateStamp);
+        }
+        infoex = (const void *)((const char *)infoex + infoex->NextOffset);
+    }
+    ok((char *)infoex + sizeof(infoex->NextOffset) == buffer + size, "got size %lu, terminator at %Iu\n",
+            size, (char *)infoex - buffer);
+    ok(found_kernel, "ntoskrnl.exe not found\n");
+    ok(found_driver, "test driver not found\n");
+
+    /* SystemModuleInformation reports the same modules */
+    size = 0;
+    status = pZwQuerySystemInformation(SystemModuleInformation, NULL, 0, &size);
+    ok(status == STATUS_INFO_LENGTH_MISMATCH, "got %#lx\n", status);
+    modules = ExAllocatePool(PagedPool, size);
+    ok(!!modules, "failed to allocate %lu bytes\n", size);
+    if (modules)
+    {
+        status = pZwQuerySystemInformation(SystemModuleInformation, modules, size, NULL);
+        ok(!status, "got %#lx\n", status);
+        if (!status)
+        {
+            ok(modules->ModulesCount == count, "got %lu modules, expected %lu\n", modules->ModulesCount, count);
+            infoex = (const void *)buffer;
+            for (i = 0; i < min(modules->ModulesCount, count); i++)
+            {
+                const RTL_PROCESS_MODULE_INFORMATION *module = &modules->Modules[i];
+
+                ok(module->ImageBaseAddress == infoex->BaseInfo.ImageBaseAddress, "%lu: got base %p, expected %p\n",
+                        i, module->ImageBaseAddress, infoex->BaseInfo.ImageBaseAddress);
+                ok(module->ImageSize == infoex->BaseInfo.ImageSize, "%lu: got size %#lx, expected %#lx\n",
+                        i, module->ImageSize, infoex->BaseInfo.ImageSize);
+                ok(!strcmp((const char *)module->Name, (const char *)infoex->BaseInfo.Name),
+                        "%lu: got name %s, expected %s\n", i, module->Name, infoex->BaseInfo.Name);
+                trace("%lu: %p-%p %s\n", i, module->ImageBaseAddress,
+                        (char *)module->ImageBaseAddress + module->ImageSize, module->Name);
+                infoex = (const void *)((const char *)infoex + infoex->NextOffset);
+            }
+        }
+        ExFreePool(modules);
+    }
+    ExFreePool(buffer);
+}
+
+#ifdef __x86_64__
+/* Reads of the kernel alias of the shared user data page. Wine emulates them;
+ * the destination register must end up exactly as on a real processor. */
+static void test_user_shared_data_access(void)
+{
+    const ULONG multiplier = *(const volatile ULONG *)0x7ffe0004; /* TickCountMultiplier */
+    const void *alias = (const void *)0xfffff78000000004;
+    ULONG64 reg;
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == multiplier, "mov: got %#I64x, expected %#lx\n", reg, multiplier);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("orl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == 0xffffffff, "or: got %#I64x\n", reg);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("xorl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == (ULONG)~multiplier, "xor: got %#I64x, expected %#lx\n", reg, (ULONG)~multiplier);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movzwl (%1), %k0" : "+r" (reg) : "r" (alias));
+    ok(reg == (multiplier & 0xffff), "movzx: got %#I64x, expected %#lx\n", reg, multiplier & 0xffff);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movabsl 0xfffff78000000004, %%eax" : "+a" (reg));
+    ok(reg == multiplier, "mov moffs: got %#I64x, expected %#lx\n", reg, multiplier);
+
+    /* 16-bit and 8-bit destinations keep the upper bits */
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movw (%1), %w0" : "+r" (reg) : "r" (alias));
+    ok(reg == (0xffffffffffff0000 | (multiplier & 0xffff)), "mov16: got %#I64x\n", reg);
+
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movb (%1), %b0" : "+r" (reg) : "r" (alias));
+    ok(reg == (0xffffffffffffff00 | (multiplier & 0xff)), "mov8: got %#I64x\n", reg);
+
+    /* 64-bit destination */
+    reg = ~(ULONG64)0;
+    __asm__ volatile ("movq (%1), %0" : "+r" (reg) : "r" (alias));
+    ok(reg == *(const volatile ULONG64 *)0x7ffe0004, "mov64: got %#I64x\n", reg);
+}
+
+/* What driver code can observe about where and how it runs without calling
+ * anything and without touching the objects it is given. A kernel-mode driver
+ * runs in ring 0, and its code, stack, objects and pool are in system address
+ * space, above MmHighestUserAddress. */
+static void test_execution_context(void)
+{
+    void **pMmHighestUserAddress = get_proc_address("MmHighestUserAddress");
+    unsigned int eax = 1, ebx = 0, ecx = 0, edx = 0;
+    unsigned short cs, ss;
+    ULONG_PTR limit, flags, self;
+    void *pool, *export;
+    int local;
+
+    ok(!!pMmHighestUserAddress, "MmHighestUserAddress not found\n");
+    if (!pMmHighestUserAddress) return;
+    limit = (ULONG_PTR)*pMmHighestUserAddress;
+
+    __asm__ volatile ("movw %%cs, %0" : "=r" (cs));
+    __asm__ volatile ("movw %%ss, %0" : "=r" (ss));
+    __asm__ volatile ("pushfq; popq %0" : "=r" (flags));
+    __asm__ volatile ("movq %%gs:0x30, %0" : "=r" (self));
+    __asm__ volatile ("cpuid" : "+a" (eax), "+b" (ebx), "+c" (ecx), "+d" (edx));
+    trace("cs %#x, ss %#x, eflags %#Ix (IOPL %u), gs:[0x30] %p, hypervisor bit %u, highest user address %p\n",
+            cs, ss, flags, (unsigned int)(flags >> 12) & 3, (void *)self, ecx >> 31, (void *)limit);
+
+    todo_wine ok(!(cs & 3), "code runs at privilege level %u\n", cs & 3);
+    todo_wine ok(!(ss & 3), "stack segment has privilege level %u\n", ss & 3);
+
+    todo_wine ok((ULONG_PTR)test_execution_context > limit, "code %p is in user address space\n",
+            test_execution_context);
+    todo_wine ok((ULONG_PTR)&local > limit, "stack %p is in user address space\n", &local);
+    todo_wine ok((ULONG_PTR)driver_obj > limit, "driver object %p is in user address space\n", driver_obj);
+
+    pool = ExAllocatePool(NonPagedPool, 16);
+    ok(!!pool, "failed to allocate pool\n");
+    todo_wine ok((ULONG_PTR)pool > limit, "pool %p is in user address space\n", pool);
+    ExFreePool(pool);
+
+    export = get_proc_address("IoCreateDevice");
+    ok(!!export, "IoCreateDevice not found\n");
+    todo_wine ok((ULONG_PTR)export > limit, "ntoskrnl.exe export %p is in user address space\n", export);
+}
+#endif
+
 static void WINAPI thread_proc(void *arg)
 {
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -3781,6 +4038,12 @@ static NTSTATUS main_test(DEVICE_OBJECT *device, IRP *irp, IO_STACK_LOCATION *st
     test_sync();
     test_queue();
     test_version();
+    test_data_exports();
+    test_query_modules();
+#ifdef __x86_64__
+    test_user_shared_data_access();
+    test_execution_context();
+#endif
     test_stack_callout();
     test_lookaside_list();
     test_ob_reference();

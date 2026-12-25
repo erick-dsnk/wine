@@ -523,10 +523,10 @@
 @ stub IoWritePartitionTableEx
 @ stub IoWriteTransferCount
 @ extern KdDebuggerEnabled
-@ stub KdDebuggerNotPresent
+@ extern KdDebuggerNotPresent
 @ stdcall KdDisableDebugger()
 @ stdcall KdEnableDebugger()
-@ stub KdEnteredDebugger
+@ extern KdEnteredDebugger
 @ stub KdPollBreakIn
 @ stub KdPowerTransition
 @ stdcall KdRefreshDebuggerNotPresent()
@@ -600,7 +600,7 @@
 @ stdcall KeLeaveCriticalRegion()
 @ stub KeLoaderBlock
 @ stdcall -arch=x86_64 KeLowerIrql(long)
-@ stub KeNumberProcessors
+@ extern KeNumberProcessors
 @ stub KeProfileInterrupt
 @ stub KeProfileInterruptWithSource
 @ stub KePulseEvent
@@ -727,7 +727,7 @@
 @ stdcall MmGetSystemRoutineAddress(ptr)
 @ stub MmGetVirtualForPhysical
 @ stub MmGrowKernelStack
-@ stub MmHighestUserAddress
+@ extern MmHighestUserAddress
 @ stdcall MmIsAddressValid(ptr)
 @ stub MmIsDriverVerifying
 @ stub MmIsNonPagedSystemAddressValid
@@ -775,7 +775,7 @@
 @ stub MmUnmapViewInSystemSpace
 @ stub MmUnmapViewOfSection
 @ stub MmUnsecureVirtualMemory
-@ stub MmUserProbeAddress
+@ extern MmUserProbeAddress
 @ extern NlsAnsiCodePage ntdll.NlsAnsiCodePage
 @ stub NlsLeadByteInfo
 @ extern NlsMbCodePageTag ntdll.NlsMbCodePageTag
@@ -821,7 +821,7 @@
 @ stdcall NtQueryInformationToken(long long ptr long ptr)
 @ stub NtQueryQuotaInformationFile
 @ stdcall NtQuerySecurityObject(long long ptr long ptr)
-@ stdcall NtQuerySystemInformation(long ptr long ptr)
+@ stdcall NtQuerySystemInformation(long ptr long ptr) NTOSKRNL_NtQuerySystemInformation
 @ stdcall NtQuerySystemInformationEx(long ptr long ptr long ptr)
 @ stdcall NtQueryVolumeInformationFile(long ptr ptr long long)
 @ stdcall NtReadFile(long long ptr ptr ptr ptr long ptr ptr)
@@ -1496,7 +1496,7 @@
 @ stdcall -private ZwQuerySecurityObject(long long ptr long ptr) NtQuerySecurityObject
 @ stdcall -private ZwQuerySymbolicLinkObject(long ptr ptr) NtQuerySymbolicLinkObject
 @ stdcall -private ZwQuerySystemEnvironmentValueEx(ptr ptr ptr ptr ptr) NtQuerySystemEnvironmentValueEx
-@ stdcall -private ZwQuerySystemInformation(long ptr long ptr) NtQuerySystemInformation
+@ stdcall -private ZwQuerySystemInformation(long ptr long ptr) NTOSKRNL_NtQuerySystemInformation
 @ stdcall -private ZwQuerySystemInformationEx(long ptr long ptr long ptr) NtQuerySystemInformationEx
 @ stdcall -private ZwQueryTimerResolution(ptr ptr ptr) NtQueryTimerResolution
 @ stdcall ZwQueryValueKey(long ptr long ptr long ptr) NtQueryValueKey
