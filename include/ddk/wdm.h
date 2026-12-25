@@ -520,6 +520,10 @@ typedef struct _DRIVER_OBJECT *PDRIVER_OBJECT;
 
 /* Irp definitions */
 typedef UCHAR KIRQL, *PKIRQL;
+
+#define PASSIVE_LEVEL   0
+#define APC_LEVEL       1
+#define DISPATCH_LEVEL  2
 typedef CCHAR KPROCESSOR_MODE;
 typedef enum _KAPC_ENVIRONMENT
 {
@@ -1768,6 +1772,7 @@ void    FASTCALL ExReleaseRundownProtection(PEX_RUNDOWN_REF);
 void    FASTCALL ExReleaseRundownProtectionEx(PEX_RUNDOWN_REF,ULONG);
 void    FASTCALL ExRundownCompleted(PEX_RUNDOWN_REF);
 ULONG     WINAPI ExSetTimerResolution(ULONG,BOOLEAN);
+BOOLEAN FASTCALL ExTryToAcquireFastMutex(FAST_MUTEX*);
 void      WINAPI ExUnregisterCallback(void*);
 void    FASTCALL ExWaitForRundownProtectionRelease(PEX_RUNDOWN_REF);
 
@@ -1834,6 +1839,7 @@ NTSTATUS  WINAPI IoSetDeviceInterfaceState(UNICODE_STRING*,BOOLEAN);
 NTSTATUS  WINAPI IoSetDevicePropertyData(DEVICE_OBJECT*,const DEVPROPKEY*,LCID,ULONG,DEVPROPTYPE,ULONG,void*);
 NTSTATUS  WINAPI IoWMIRegistrationControl(PDEVICE_OBJECT,ULONG);
 
+void    FASTCALL KeAcquireGuardedMutex(KGUARDED_MUTEX*);
 void    FASTCALL KeAcquireInStackQueuedSpinLockAtDpcLevel(KSPIN_LOCK*,KLOCK_QUEUE_HANDLE*);
 #ifdef __i386__
 void      WINAPI KeAcquireSpinLock(KSPIN_LOCK*,KIRQL*);
@@ -1842,17 +1848,22 @@ void      WINAPI KeAcquireSpinLock(KSPIN_LOCK*,KIRQL*);
 KIRQL     WINAPI KeAcquireSpinLockRaiseToDpc(KSPIN_LOCK*);
 #endif
 void      WINAPI KeAcquireSpinLockAtDpcLevel(KSPIN_LOCK*);
+BOOLEAN   WINAPI KeAreAllApcsDisabled(void);
 void      WINAPI DECLSPEC_NORETURN KeBugCheckEx(ULONG,ULONG_PTR,ULONG_PTR,ULONG_PTR,ULONG_PTR);
 BOOLEAN   WINAPI KeCancelTimer(KTIMER*);
 void      WINAPI KeClearEvent(PRKEVENT);
 NTSTATUS  WINAPI KeDelayExecutionThread(KPROCESSOR_MODE,BOOLEAN,LARGE_INTEGER*);
 void      WINAPI KeEnterCriticalRegion(void);
 void      WINAPI KeGenericCallDpc(PKDEFERRED_ROUTINE,PVOID);
+#ifndef __x86_64__
+KIRQL     WINAPI KeGetCurrentIrql(void);
+#endif
 ULONG     WINAPI KeGetCurrentProcessorNumber(void);
 PKTHREAD  WINAPI KeGetCurrentThread(void);
 void      WINAPI KeInitializeDeviceQueue(KDEVICE_QUEUE*);
 void      WINAPI KeInitializeDpc(KDPC*,PKDEFERRED_ROUTINE,void*);
 void      WINAPI KeInitializeEvent(PRKEVENT,EVENT_TYPE,BOOLEAN);
+void      WINAPI KeInitializeGuardedMutex(KGUARDED_MUTEX*);
 void      WINAPI KeInitializeMutex(PRKMUTEX,ULONG);
 void      WINAPI KeInitializeSemaphore(PRKSEMAPHORE,LONG,LONG);
 void      WINAPI KeInitializeTimerEx(PKTIMER,TIMER_TYPE);
@@ -1865,6 +1876,7 @@ void      WINAPI KeQuerySystemTime(LARGE_INTEGER*);
 void      WINAPI KeQueryTickCount(LARGE_INTEGER*);
 ULONG     WINAPI KeQueryTimeIncrement(void);
 LONG      WINAPI KeReadStateEvent(PRKEVENT);
+void    FASTCALL KeReleaseGuardedMutex(KGUARDED_MUTEX*);
 void    FASTCALL KeReleaseInStackQueuedSpinLockFromDpcLevel(KLOCK_QUEUE_HANDLE*);
 LONG      WINAPI KeReleaseMutex(PRKMUTEX,BOOLEAN);
 LONG      WINAPI KeReleaseSemaphore(PRKSEMAPHORE,KPRIORITY,LONG,BOOLEAN);
@@ -1882,6 +1894,7 @@ BOOLEAN   WINAPI KeSetTimer(KTIMER*,LARGE_INTEGER,KDPC*);
 BOOLEAN   WINAPI KeSetTimerEx(KTIMER*,LARGE_INTEGER,LONG,KDPC*);
 void      WINAPI KeSignalCallDpcDone(void*);
 BOOLEAN   WINAPI KeSignalCallDpcSynchronize(void*);
+BOOLEAN FASTCALL KeTryToAcquireGuardedMutex(KGUARDED_MUTEX*);
 NTSTATUS  WINAPI KeWaitForMultipleObjects(ULONG,void*[],WAIT_TYPE,KWAIT_REASON,KPROCESSOR_MODE,BOOLEAN,LARGE_INTEGER*,KWAIT_BLOCK*);
 NTSTATUS  WINAPI KeWaitForSingleObject(void*,KWAIT_REASON,KPROCESSOR_MODE,BOOLEAN,LARGE_INTEGER*);
 
